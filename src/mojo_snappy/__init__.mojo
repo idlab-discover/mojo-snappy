@@ -1,5 +1,6 @@
 """Raw Snappy compression and decompression in Mojo."""
 from .codec import (
+    EncoderWorkspace,
     compress,
     compress_into,
     decompress,

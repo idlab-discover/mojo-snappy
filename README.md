@@ -48,13 +48,17 @@ bytes), so a header alone cannot trigger an allocation beyond about 21x the inpu
 length. When independent metadata supplies the exact size, for example a Parquet
 page header, check that `len(result)` (or the returned `n`) equals it.
 
-Reusing caller-owned buffers avoids per-call allocation:
+For repeated encodes, keep an `EncoderWorkspace` across calls. Its match table
+grows on demand up to 64 KiB. Each fragment clears the entries it uses.
+`workspace.compress(src)` returns a new block. Pair `workspace.compress_into`
+with a reusable output buffer to reuse both allocations.
 
 ```mojo
-from mojo_snappy import compress_into, decompress_into, max_compressed_length
+from mojo_snappy import EncoderWorkspace, decompress_into, max_compressed_length
 
+var workspace = EncoderWorkspace()
 var packed = List[UInt8](length=max_compressed_length(len(data)), fill=0)
-var size = compress_into(data, packed)
+var size = workspace.compress_into(data, packed)
 var restored = List[UInt8](length=len(data), fill=0)
 _ = decompress_into(packed[:size], restored)
 ```

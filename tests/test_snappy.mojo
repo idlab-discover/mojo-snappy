@@ -2,6 +2,7 @@
 from std.sys.info import CompilationTarget
 from std.testing import assert_equal, assert_true, assert_raises, TestSuite
 from mojo_snappy import (
+    EncoderWorkspace,
     compress,
     compress_into,
     decompress,
@@ -290,6 +291,22 @@ def test_compress_into_contract() raises:
     var one = List[UInt8](length=max_compressed_length(0), fill=SENTINEL)
     assert_equal(compress_into(empty, one), 1)
     assert_equal(one[0], UInt8(0))
+
+
+def test_encoder_workspace_reuse() raises:
+    var workspace = EncoderWorkspace()
+    for n in [16, 17, 1000, 131073, 0, 257, 65536, 65537, 17]:
+        var data = _lcg_bytes(n, UInt32(n + 11), 3)
+        var expected = compress(data)
+        var bound = max_compressed_length(n)
+        var dst = List[UInt8](length=bound + 2, fill=SENTINEL)
+        with assert_raises():
+            _ = workspace.compress_into(data, dst[: bound - 1])
+        var size = workspace.compress_into(data, dst[1 : bound + 1])
+        assert_equal(List[UInt8](dst[1 : 1 + size]), expected)
+        assert_equal(dst[0], SENTINEL)
+        assert_equal(dst[bound + 1], SENTINEL)
+        assert_equal(workspace.compress(data), expected)
 
 
 def test_max_compressed_length() raises:

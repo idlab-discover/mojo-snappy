@@ -792,7 +792,9 @@ def max_compressed_length(source_length: Int) raises -> Int:
 
 
 def _compress_block(
-    src: Span[UInt8, _], dst: Pointer[mut=True, UInt8, _]
+    mut table: List[UInt16],
+    src: Span[UInt8, _],
+    dst: Pointer[mut=True, UInt8, _],
 ) -> Int:
     """Compress src into dst, which has max_compressed_length(len(src)) bytes.
 
@@ -814,9 +816,9 @@ def _compress_block(
     if size <= _INPUT_MARGIN + 1:
         return _emit_literal[False](dst, op, src.unsafe_ptr(), 0, size)
     # Each fragment clears the prefix it uses before reading it.
-    var table = List[UInt16](
-        unsafe_uninit_length=_hash_table_size(min(size, _BLOCK_SIZE))
-    )
+    var needed = _hash_table_size(min(size, _BLOCK_SIZE))
+    if len(table) < needed:
+        table = List[UInt16](unsafe_uninit_length=needed)
     var input = src.unsafe_ptr()
     var pos = 0
     while pos < size:
@@ -835,18 +837,49 @@ def _compress_block(
     return op
 
 
+struct EncoderWorkspace(Movable):
+    """Reusable Snappy match table. Grows on demand up to 64 KiB."""
+
+    var _table: List[UInt16]
+
+    def __init__(out self):
+        self._table = List[UInt16]()
+
+    def compress(mut self, src: Span[UInt8, _]) raises -> List[UInt8]:
+        """Compress src into a new raw Snappy block.
+
+        Raises only for sources longer than 2**32 - 1 bytes. The result's
+        capacity is max_compressed_length(len(src)); its length is the block size.
+        """
+        var output = List[UInt8](
+            unsafe_uninit_length=max_compressed_length(len(src))
+        )
+        var size = _compress_block(self._table, src, output.unsafe_ptr())
+        output.resize(size, fill=0)
+        return output^
+
+    def compress_into(
+        mut self, src: Span[UInt8, _], dst: Span[mut=True, UInt8, _]
+    ) raises -> Int:
+        """Compress src into dst and return the block size.
+
+        Requires len(dst) >= max_compressed_length(len(src)). Any byte of that
+        worst-case prefix may be written; bytes beyond it are never touched.
+        src and dst must not overlap.
+        """
+        if len(dst) < max_compressed_length(len(src)):
+            raise Error("Snappy destination smaller than max_compressed_length")
+        return _compress_block(self._table, src, dst.unsafe_ptr())
+
+
 def compress(src: Span[UInt8, _]) raises -> List[UInt8]:
     """Compress src into a new raw Snappy block.
 
     Raises only for sources longer than 2**32 - 1 bytes. The result's
     capacity is max_compressed_length(len(src)); its length is the block size.
     """
-    var output = List[UInt8](
-        unsafe_uninit_length=max_compressed_length(len(src))
-    )
-    var size = _compress_block(src, output.unsafe_ptr())
-    output.resize(size, fill=0)
-    return output^
+    var workspace = EncoderWorkspace()
+    return workspace.compress(src)
 
 
 def compress_into(
@@ -858,6 +891,5 @@ def compress_into(
     worst-case prefix may be written; bytes beyond it are never touched.
     src and dst must not overlap.
     """
-    if len(dst) < max_compressed_length(len(src)):
-        raise Error("Snappy destination smaller than max_compressed_length")
-    return _compress_block(src, dst.unsafe_ptr())
+    var workspace = EncoderWorkspace()
+    return workspace.compress_into(src, dst)
