@@ -34,27 +34,14 @@ comptime _INPUT_MARGIN = 15
 
 
 @inline(.always)
-def _ld16(p: Pointer[UInt8, _], i: Int) -> Int:
+def _load_le[d: DType](p: Pointer[UInt8, _], i: Int) -> Scalar[d]:
+    comptime assert d in (DType.uint16, DType.uint32, DType.uint64)
     var word = (
-        p.unsafe_offset(i).unsafe_bitcast[UInt16]().unsafe_load[alignment=1]()
+        p.unsafe_offset(i)
+        .unsafe_bitcast[Scalar[d]]()
+        .unsafe_load[alignment=1]()
     )
-    return Int(UInt16.from_endian[.little](word))
-
-
-@inline(.always)
-def _ld32(p: Pointer[UInt8, _], i: Int) -> UInt32:
-    var word = (
-        p.unsafe_offset(i).unsafe_bitcast[UInt32]().unsafe_load[alignment=1]()
-    )
-    return UInt32.from_endian[.little](word)
-
-
-@inline(.always)
-def _ld64(p: Pointer[UInt8, _], i: Int) -> UInt64:
-    var word = (
-        p.unsafe_offset(i).unsafe_bitcast[UInt64]().unsafe_load[alignment=1]()
-    )
-    return UInt64.from_endian[.little](word)
+    return Scalar[d].from_endian[.little](word)
 
 
 @inline(.always)
@@ -96,7 +83,7 @@ def _copy_bytes(
     stream into cold output faster than an inlined vector loop.
     """
     if count >= 4096:
-        _ = external_call["memcpy", Pointer[UInt8, MutAnyOrigin]](
+        _ = external_call["memcpy", type_of(dst)](
             dst.unsafe_offset(d), src.unsafe_offset(s), count
         )
     else:
@@ -226,6 +213,21 @@ comptime _FAST_OUTPUT_MARGIN = 64
 
 
 @inline(.always)
+def _copy_source(
+    is_literal: Bool,
+    src: Pointer[UInt8, _],
+    ip: Int,
+    dst: Pointer[mut=True, UInt8, _],
+    copy_pos: Int,
+) -> ref[origin_of(type_of(src).origin, type_of(dst).origin)] UInt8:
+    """Borrow the first byte of a literal or a previously decoded copy source.
+    """
+    if is_literal:
+        return src[unsafe_offset=ip]
+    return dst[unsafe_offset=copy_pos]
+
+
+@inline(.always)
 def _decode_fast(
     src: Pointer[UInt8, _],
     mut ip: Int,
@@ -256,7 +258,7 @@ def _decode_fast(
         var entry = Int(table[unsafe_offset=tag])
         var kind = tag & 3
         # Offset bits after the tag: none, one or two bytes by kind.
-        var extracted = Int(_ld32(src, ip + 1)) & Int(
+        var extracted = Int(_load_le[.uint32](src, ip + 1)) & Int(
             (UInt64(0x0000FFFF00FF0000) >> UInt64(16 * kind)) & 0xFFFF
         )
         var length = entry & 0xFF
@@ -304,10 +306,9 @@ def _decode_fast(
         # Non-overlapping copy (offset >= length) or short literal.
         if op - offset < op_base and kind != 0:
             return
-        var address = (Int(dst) + op - offset) if kind != 0 else (
-            Int(src) + ip + 1
+        var source = Pointer(
+            to=_copy_source(kind == 0, src, ip + 1, dst, op - offset)
         )
-        var source = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=address)
         # Load each 32-byte half before storing it: source bytes past length
         # may overlap the destination but are only slack.
         dst.unsafe_offset(op).unsafe_store(source.unsafe_load[width=32]())
@@ -378,12 +379,12 @@ def _decode_block(
         elif kind == 2:
             if ip_end - ip < 2:
                 raise Error("Truncated Snappy block")
-            offset = _ld16(src, ip)
+            offset = Int(_load_le[.uint16](src, ip))
             ip += 2
         else:
             if ip_end - ip < 4:
                 raise Error("Truncated Snappy block")
-            offset = Int(_ld32(src, ip))
+            offset = Int(_load_le[.uint32](src, ip))
             ip += 4
         if UInt(offset - 1) >= UInt(op - op_base):
             raise Error("Invalid Snappy copy offset")
@@ -529,33 +530,33 @@ def _find_match_length(
     """
     var matched = 0
     if limit - s2 >= 16:
-        var a1 = _ld64(src, s1)
-        var a2 = _ld64(src, s2)
+        var a1 = _load_le[.uint64](src, s1)
+        var a2 = _load_le[.uint64](src, s2)
         if a1 != a2:
             var different = a1 ^ a2
             var shift = count_trailing_zeros(different)
-            var a3 = _ld64(src, s2 + 4)
+            var a3 = _load_le[.uint64](src, s2 + 4)
             # Past the first four bytes, shift from the word at s2 + 4.
             a2 = _select_if_zero(UInt32(different), a3, a2)
             data = a2 >> (shift & 24)
             return Int(shift >> 3)
         matched = 8
     while limit - s2 - matched >= 16:
-        var a1 = _ld64(src, s1 + matched)
-        var a2 = _ld64(src, s2 + matched)
+        var a1 = _load_le[.uint64](src, s1 + matched)
+        var a2 = _load_le[.uint64](src, s2 + matched)
         if a1 == a2:
             matched += 8
             continue
         var different = a1 ^ a2
         var shift = count_trailing_zeros(different)
-        var a3 = _ld64(src, s2 + matched + 4)
+        var a3 = _load_le[.uint64](src, s2 + matched + 4)
         a2 = _select_if_zero(UInt32(different), a3, a2)
         data = a2 >> (shift & 24)
         return matched + Int(shift >> 3)
     while s2 + matched < limit:
         if src[unsafe_offset=s1 + matched] != src[unsafe_offset=s2 + matched]:
             if limit - s2 - matched >= 8:
-                data = _ld64(src, s2 + matched)
+                data = _load_le[.uint64](src, s2 + matched)
             return matched
         matched += 1
     return matched
@@ -655,7 +656,7 @@ def _probe16(
     recorded in the table, as in Google Snappy's unrolled loop; a match at
     i leaves candidate at its earlier occurrence. Fully unrolled.
     """
-    var data = _ld64(src, ip)
+    var data = _load_le[.uint64](src, ip)
     comptime for j in range(4):
         comptime for k in range(4):
             comptime i = 4 * j + k
@@ -663,11 +664,11 @@ def _probe16(
             var index = _table_index(word, mask)
             var found = base + Int(table[unsafe_offset=index])
             table[unsafe_offset=index] = UInt16(ip - base + i)
-            if _ld32(src, found) == word:
+            if _load_le[.uint32](src, found) == word:
                 candidate = found
                 return i
             data >>= 8
-        data = _ld64(src, ip + 4 * j + 4)
+        data = _load_le[.uint64](src, ip + 4 * j + 4)
     return 16
 
 
@@ -725,7 +726,7 @@ def _compress_fragment[
                     ip += 16
                     skip += 16
             if not matched_early:
-                data = _ld64(src, ip)
+                data = _load_le[.uint64](src, ip)
                 var found = False
                 while True:
                     var word = UInt32(data)
@@ -737,10 +738,10 @@ def _compress_fragment[
                         break
                     candidate = base + Int(table[unsafe_offset=index])
                     table[unsafe_offset=index] = UInt16(ip - base)
-                    if word == _ld32(src, candidate):
+                    if word == _load_le[.uint32](src, candidate):
                         found = True
                         break
-                    data = UInt64(_ld32(src, next_ip))
+                    data = UInt64(_load_le[.uint32](src, next_ip))
                     ip = next_ip
                 if not found:
                     ip = next_emit
@@ -763,13 +764,15 @@ def _compress_fragment[
                 # ip < ip_limit, so data holds the bytes at ip. Also index
                 # ip - 1, then test the table candidate for ip.
                 table[
-                    unsafe_offset=_table_index(_ld32(src, ip - 1), mask)
+                    unsafe_offset=_table_index(
+                        _load_le[.uint32](src, ip - 1), mask
+                    )
                 ] = UInt16(ip - base - 1)
                 var word = UInt32(data)
                 var index = _table_index(word, mask)
                 candidate = base + Int(table[unsafe_offset=index])
                 table[unsafe_offset=index] = UInt16(ip - base)
-                if word != _ld32(src, candidate):
+                if word != _load_le[.uint32](src, candidate):
                     break
             if exhausted:
                 break
