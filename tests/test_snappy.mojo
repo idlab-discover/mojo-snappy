@@ -256,6 +256,17 @@ def test_recovery_after_incompressible_runs() raises:
             assert_true(len(block) < prefix + tail + 100)
 
 
+def test_first_encoder_match() raises:
+    # Even identical bytes stay literal through size 16. At 17 the encoder
+    # can emit one literal followed by a length-16 copy at offset 1.
+    var raw = List[UInt8](length=17, fill=97)
+    var literal: List[UInt8] = [16, 60]
+    literal.extend(raw[:16])
+    assert_equal(compress(raw[:16]), literal)
+    var with_copy: List[UInt8] = [17, 0, 97, 62, 1, 0]
+    assert_equal(compress(raw), with_copy)
+
+
 def test_compress_into_contract() raises:
     var data = _lcg_bytes(1000, 5, 8)
     var bound = max_compressed_length(len(data))

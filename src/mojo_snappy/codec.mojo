@@ -810,6 +810,9 @@ def _compress_block(
     op += 1
     if size == 0:
         return op
+    # The first probe starts at byte 1 and needs one step before ip_limit.
+    if size <= _INPUT_MARGIN + 1:
+        return _emit_literal[False](dst, op, src.unsafe_ptr(), 0, size)
     # Each fragment clears the prefix it uses before reading it.
     var table = List[UInt16](
         unsafe_uninit_length=_hash_table_size(min(size, _BLOCK_SIZE))
