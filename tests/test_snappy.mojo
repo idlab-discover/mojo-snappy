@@ -5,8 +5,10 @@ from mojo_snappy import (
     EncoderWorkspace,
     compress,
     compress_into,
+    compress_view,
     decompress,
     decompress_into,
+    decompress_view,
     max_compressed_length,
     uncompressed_length,
 )
@@ -307,6 +309,38 @@ def test_encoder_workspace_reuse() raises:
         assert_equal(dst[0], SENTINEL)
         assert_equal(dst[bound + 1], SENTINEL)
         assert_equal(workspace.compress(data), expected)
+
+
+def test_borrowed_views() raises:
+    var workspace = EncoderWorkspace()
+    for n in [0, 17, 65537]:
+        var data = _lcg_bytes(n, 42, 3)
+        var expected = compress(data)
+        var bound = max_compressed_length(n)
+        var packed = List[UInt8](length=bound + 2, fill=SENTINEL)
+        var scratch = List[UInt8](length=n + 4, fill=SENTINEL)
+        var block = workspace.compress_view(data, packed[1 : bound + 1])
+        # Only packed backs block, so both workspace and data can change.
+        _ = workspace.compress(data)
+        data.append(0)
+        assert_equal(List[UInt8](block), expected)
+        var decoded = decompress_view(block, scratch[2:])
+        packed.append(0)
+        assert_equal(List[UInt8](decoded), List[UInt8](data[:n]))
+        if n:
+            decoded[0] = 9
+            assert_equal(scratch[2], UInt8(9))
+        assert_equal(scratch[n + 2], SENTINEL)
+
+        var encoded = compress_view(data[:n], packed)
+        assert_equal(List[UInt8](encoded), expected)
+        encoded[0] = 99
+        assert_equal(packed[0], UInt8(99))
+        with assert_raises():
+            _ = compress_view(data[:n], packed[: bound - 1])
+        if n:
+            with assert_raises():
+                _ = decompress_view(expected, scratch[: n - 1])
 
 
 def test_max_compressed_length() raises:

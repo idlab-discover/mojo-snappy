@@ -121,7 +121,14 @@ def _read_header(src: Span[UInt8, _], mut cursor: Int) raises -> Int:
 # ---------------------------------------------------------------------------
 
 
-def _pattern_masks[trailing: Bool]() -> Array[SIMD[DType.uint8, 16], 64]:
+comptime _MAX_COPY_LENGTH = 64
+comptime _PATTERN_WIDTH = 16
+comptime _PATTERN_CHUNKS = _MAX_COPY_LENGTH // _PATTERN_WIDTH
+comptime _Pattern = SIMD[DType.uint8, _PATTERN_WIDTH]
+comptime _PatternTable = Array[_Pattern, _PATTERN_CHUNKS * _PATTERN_WIDTH]
+
+
+def _pattern_masks[trailing: Bool]() -> _PatternTable:
     """Shuffle masks at index 16 * chunk + offset, for offsets 1..15.
 
     Output bytes [16k, 16k + 16) of a copy repeating its `offset` preceding
@@ -132,14 +139,14 @@ def _pattern_masks[trailing: Bool]() -> Array[SIMD[DType.uint8, 16], 64]:
     derive from the seed independently. The pattern-extension idea follows
     Google Snappy; see THIRD_PARTY_NOTICES.md.
     """
-    var table = Array[SIMD[DType.uint8, 16], 64](fill=SIMD[DType.uint8, 16](0))
-    for chunk in range(4):
-        for offset in range(1, 16):
-            for i in range(16):
-                var lane = (i + 16 * chunk) % offset
+    var table = _PatternTable(fill=_Pattern(0))
+    for chunk in range(_PATTERN_CHUNKS):
+        for offset in range(1, _PATTERN_WIDTH):
+            for i in range(_PATTERN_WIDTH):
+                var lane = (i + _PATTERN_WIDTH * chunk) % offset
                 comptime if trailing:
-                    lane += 16 - offset
-                table[16 * chunk + offset][i] = UInt8(lane)
+                    lane += _PATTERN_WIDTH - offset
+                table[_PATTERN_WIDTH * chunk + offset][i] = UInt8(lane)
     return table^
 
 
@@ -156,20 +163,20 @@ def _pattern_copy_exact(
     Caller proves offset <= op - op_base and op + length <= op_end. Reads
     only the seed bytes and writes exactly [op, op + length).
     """
-    var seed = SIMD[DType.uint8, 16](0)
+    var seed = _Pattern(0)
     for i in range(offset):
         seed[i] = dst[unsafe_offset=op - offset + i]
     var masks = global_constant[_PATTERN_MASKS]().unsafe_ptr()
     var done = 0
-    for chunk in range(4):
+    for chunk in range(_PATTERN_CHUNKS):
         if done == length:
             return
         var pattern = seed._dynamic_shuffle(
-            masks[unsafe_offset=16 * chunk + offset]
+            masks[unsafe_offset=_PATTERN_WIDTH * chunk + offset]
         )
-        if length - done >= 16:
+        if length - done >= _PATTERN_WIDTH:
             dst.unsafe_offset(op + done).unsafe_store(pattern)
-            done += 16
+            done += _PATTERN_WIDTH
         else:
             for i in range(length - done):
                 dst[unsafe_offset=op + done + i] = pattern[i]
@@ -206,9 +213,9 @@ def _length_minus_offset() -> Array[Int16, 256]:
 
 
 comptime _LENGTH_MINUS_OFFSET = _length_minus_offset()
-comptime _FAST_INPUT_MARGIN = 65
+comptime _FAST_INPUT_MARGIN = 1 + _MAX_COPY_LENGTH
 """Fast-loop input slack: a tag plus a 64-byte literal overread."""
-comptime _FAST_OUTPUT_MARGIN = 64
+comptime _FAST_OUTPUT_MARGIN = _MAX_COPY_LENGTH
 """Fast-loop output slack: every fast command writes at most 64 bytes."""
 
 
@@ -270,28 +277,33 @@ def _decode_fast(
             # Overlapping COPY_1 / COPY_2: 0 <= offset < length <= 64.
             if UInt(offset - 1) >= UInt(op - op_base):
                 return
-            if offset < 16:
+            # The unrolled stores below cover four pattern chunks.
+            comptime width = _PATTERN_WIDTH
+            comptime assert 4 * width == _MAX_COPY_LENGTH
+            if offset < width:
                 # Load the 16 decoded bytes ending at op (op - op_base >= 16):
                 # that load matches an earlier store and can be forwarded.
-                var seed = dst.unsafe_offset(op - 16).unsafe_load[width=16]()
+                var seed = dst.unsafe_offset(op - width).unsafe_load[
+                    width=width
+                ]()
                 dst.unsafe_offset(op).unsafe_store(
                     seed._dynamic_shuffle(trailing[unsafe_offset=offset])
                 )
-                if length > 16:
-                    dst.unsafe_offset(op + 16).unsafe_store(
+                if length > width:
+                    dst.unsafe_offset(op + width).unsafe_store(
                         seed._dynamic_shuffle(
-                            trailing[unsafe_offset=16 + offset]
+                            trailing[unsafe_offset=width + offset]
                         )
                     )
-                    if length > 32:
-                        dst.unsafe_offset(op + 32).unsafe_store(
+                    if length > 2 * width:
+                        dst.unsafe_offset(op + 2 * width).unsafe_store(
                             seed._dynamic_shuffle(
-                                trailing[unsafe_offset=32 + offset]
+                                trailing[unsafe_offset=2 * width + offset]
                             )
                         )
-                        dst.unsafe_offset(op + 48).unsafe_store(
+                        dst.unsafe_offset(op + 3 * width).unsafe_store(
                             seed._dynamic_shuffle(
-                                trailing[unsafe_offset=48 + offset]
+                                trailing[unsafe_offset=3 * width + offset]
                             )
                         )
             else:
@@ -398,7 +410,7 @@ def _decode_block(
                 _self_copy16(dst, op + done, op - offset + done)
                 done += 16
             _self_copy16(dst, op + length - 16, op + length - 16 - offset)
-        elif offset < 16 and offset < length:
+        elif offset < _PATTERN_WIDTH and offset < length:
             _pattern_copy_exact(dst, op, offset, length)
         else:
             # offset >= length: source bytes all precede op.
@@ -474,6 +486,14 @@ def decompress_into(
     ):
         raise Error("Snappy decoded length mismatch")
     return size
+
+
+def decompress_view(
+    src: Span[UInt8, _], dst: Span[mut=True, UInt8, _]
+) raises -> type_of(dst):
+    """Like decompress_into, returning the decoded prefix borrowed from dst."""
+    var size = decompress_into(src, dst)
+    return dst[:size]
 
 
 # ---------------------------------------------------------------------------
@@ -696,6 +716,10 @@ def _compress_fragment[
     """
     var mask: UInt32
     comptime if table_size:
+        comptime assert (
+            _MIN_HASH_TABLE_SIZE <= table_size <= _MAX_HASH_TABLE_SIZE
+        )
+        comptime assert (table_size & (table_size - 1)) == 0
         mask = UInt32(2 * (table_size - 1))
     else:
         mask = UInt32(2 * (dynamic_table_size - 1))
@@ -871,6 +895,13 @@ struct EncoderWorkspace(Movable):
             raise Error("Snappy destination smaller than max_compressed_length")
         return _compress_block(self._table, src, dst.unsafe_ptr())
 
+    def compress_view(
+        mut self, src: Span[UInt8, _], dst: Span[mut=True, UInt8, _]
+    ) raises -> type_of(dst):
+        """Like compress_into, returning the block borrowed from dst."""
+        var size = self.compress_into(src, dst)
+        return dst[:size]
+
 
 def compress(src: Span[UInt8, _]) raises -> List[UInt8]:
     """Compress src into a new raw Snappy block.
@@ -893,3 +924,11 @@ def compress_into(
     """
     var workspace = EncoderWorkspace()
     return workspace.compress_into(src, dst)
+
+
+def compress_view(
+    src: Span[UInt8, _], dst: Span[mut=True, UInt8, _]
+) raises -> type_of(dst):
+    """Like compress_into, returning the block borrowed from dst."""
+    var workspace = EncoderWorkspace()
+    return workspace.compress_view(src, dst)

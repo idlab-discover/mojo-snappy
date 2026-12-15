@@ -34,14 +34,16 @@ slice such as `data[16:]` selects part of a buffer without copying.
 |---|---|
 | `compress(src)` | New `List[UInt8]` holding the raw Snappy block. |
 | `compress_into(src, dst)` | Block size; the block is `dst[:size]`. Requires `len(dst) >= max_compressed_length(len(src))`. |
+| `compress_view(src, dst)` | Mutable span of the compressed block in `dst`. Same requirements as `compress_into`. |
 | `max_compressed_length(n)` | Worst-case block size for `n` bytes (`32 + n + n // 6`, as in Google Snappy), for `0 <= n < 2**32`. |
 | `uncompressed_length(src)` | Decoded size advertised by the header. Validates **only the header**. |
 | `decompress(src, *, max_output_bytes)` | New `List[UInt8]`. Raises if the advertised size exceeds the nonnegative limit. |
 | `decompress_into(src, dst)` | Decoded size `n`; the data is `dst[:n]`. Requires `n <= len(dst)`. |
+| `decompress_view(src, dst)` | Mutable span of the decoded bytes in `dst`. Same requirements as `decompress_into`. |
 
-Both decoders validate the complete block: truncation, invalid offsets, output
-overruns, trailing commands, and any decoded size other than the advertised one
-raise. They support all copy forms, including overlapping backreferences, and
+All decoding functions validate the complete block. They reject truncation,
+invalid offsets, output overruns, trailing commands, and any decoded size
+other than the advertised one. They support all copy forms, including overlapping backreferences, and
 need no input padding. `decompress` allocates the advertised size only when the
 compressed input could produce it (each input byte decodes to at most 64/3
 bytes), so a header alone cannot trigger an allocation beyond about 21x the input
@@ -50,18 +52,22 @@ page header, check that `len(result)` (or the returned `n`) equals it.
 
 For repeated encodes, keep an `EncoderWorkspace` across calls. Its match table
 grows on demand up to 64 KiB. Each fragment clears the entries it uses.
-`workspace.compress(src)` returns a new block. Pair `workspace.compress_into`
-with a reusable output buffer to reuse both allocations.
+`workspace.compress(src)` returns a new block. Use `workspace.compress_into`
+or `workspace.compress_view` with a reusable output buffer to reuse both allocations.
 
 ```mojo
-from mojo_snappy import EncoderWorkspace, decompress_into, max_compressed_length
+from mojo_snappy import EncoderWorkspace, decompress_view, max_compressed_length
 
 var workspace = EncoderWorkspace()
 var packed = List[UInt8](length=max_compressed_length(len(data)), fill=0)
-var size = workspace.compress_into(data, packed)
+var block = workspace.compress_view(data, packed)
 var restored = List[UInt8](length=len(data), fill=0)
-_ = decompress_into(packed[:size], restored)
+var decoded = decompress_view(block, restored)
 ```
+
+The views borrow only their destination. You can reuse `workspace` while
+`block` is live and reuse `packed` once decoding finishes. Finish using
+`decoded` before resizing or overwriting `restored`.
 
 Destinations need initialized **length**, not just reserved capacity.
 `decompress_into` writes only `dst[:n]` and `compress_into` only
