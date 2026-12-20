@@ -31,8 +31,8 @@ jobs:
           pixi-version: ${{ env.PIXI_VERSION }}
           environments: default oracle
           locked: true
-      - name: Verify Mojo 1.2.0 compiler
-        run: pixi run --locked mojo --version | grep -E '^Mojo 1\.2\.0 '
+      - name: Verify Mojo 1.3.0 compiler
+        run: pixi run --locked mojo --version | grep -E '^Mojo 1\.3\.0 '
       - name: Source, optimized, package and example checks
         run: pixi run --locked check
       - name: PyArrow and cramjam interoperability in both assertion modes

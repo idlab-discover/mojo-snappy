@@ -24,7 +24,7 @@ license tests. This repository uploads CI artifacts; channel publication runs
 through [modular/modular-community](https://github.com/modular/modular-community/tree/main/recipes/mojo-snappy).
 The recipe lists [Str-Gen](https://github.com/Str-Gen) as maintainer.
 
-Current local verification status is recorded in [release readiness](release-status.md).
+See the [0.2.2 release notes](release-0.2.2.md) for Mojo 1.3.0 compatibility.
 
 ## Versions and build numbers
 

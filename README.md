@@ -2,7 +2,7 @@
 
 ![Mojo-snappy: a flame mascot jumping down a stack of columns](assets/branding/mojo-snappy-logo-169.png)
 
-Raw Snappy compression and decompression implemented in Mojo, pinned to **Mojo 1.2.0**.
+Raw Snappy compression and decompression implemented in Mojo, pinned to **Mojo 1.3.0**.
 The library uses only the Mojo standard library. Python, PyArrow and cramjam are
 optional development oracles; they are not library runtime dependencies.
 
@@ -11,7 +11,7 @@ optional development oracles; they are not library runtime dependencies.
 - Repository and distribution: `mojo-snappy`
 - Mojo import: `mojo_snappy`
 - Precompiled artifact: `mojo_snappy.mojoc`
-- Library version: `0.2.1`, independent of the compiler version `1.2.0`
+- Library version: `0.2.2`, independent of the compiler version `1.3.0`
 
 This implements raw Snappy blocks. The optional Snappy framed stream format,
 stream identifiers and CRC32C checksums are not implemented. Parquet integration
@@ -190,7 +190,8 @@ pixi run -e oracle test-interop
 
 `check` runs assertion-enabled tests (including optimized `-O3` builds), tests
 source and freshly precompiled package imports with `ASSERT=none`, and executes
-the example. Package consumers are tested independently of the source import path.
+the example. It also checks that Mojo rejects a view used after its destination
+list grows. Package consumers are tested independently of the source import path.
 The optional oracle environment is separately defined and locked in `pixi.toml` / `pixi.lock`. Differential tests
 cover both encode/decode directions against PyArrow and cramjam, with generated
 fixtures in ignored `build/`.
@@ -200,7 +201,7 @@ consumer's `[workspace]` and add:
 
 ```toml
 [dependencies]
-mojo = "==1.2.0"
+mojo = "==1.3.0"
 mojo-snappy = { path = "../mojo-snappy" }
 ```
 
@@ -234,7 +235,7 @@ pixi run --locked -e packaging conda-build
 ```
 
 Artifacts are written to `build/conda/linux-64/`. The package installs
-`mojo_snappy.mojoc` under `lib/mojo` and pins the compiler to `1.2.0`.
+`mojo_snappy.mojoc` under `lib/mojo` and pins the compiler to `1.3.0`.
 The supported build/test target is Linux x86-64. Community builds are distributed
 through [modular-community](https://prefix.dev/channels/modular-community/packages/mojo-snappy),
 with [Str-Gen](https://github.com/Str-Gen) listed as the recipe maintainer.
@@ -243,6 +244,7 @@ There is no Python API or wheel.
 GitHub CI runs the source/package checks, both oracle assertion modes and the
 isolated Conda installation tests. It uploads the package, SHA256 checksums and
 checkout commit as CI artifacts. See [distribution and tagging](docs/distribution.md),
+the [0.2.2 release notes](docs/release-0.2.2.md),
 the [0.2.1 release notes](docs/release-0.2.1.md), the
 [0.2.0 release notes](docs/release-0.2.0.md) and the
 [0.1.0 release notes](docs/release-0.1.0.md).
