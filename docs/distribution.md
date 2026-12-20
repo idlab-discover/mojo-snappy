@@ -2,7 +2,7 @@
 
 ## Build and validate
 
-Use the checked-in lockfile and Pixi 0.80.0, matching CI:
+Use the checked-in lockfile and Pixi 0.87.0, matching CI:
 
 ```sh
 pixi install --locked -e default -e oracle -e packaging
@@ -64,6 +64,10 @@ channel. PyPI distribution is not configured, and a Conda package is not a
 Python wheel.
 
 ## CI behavior
+
+Dependabot checks action versions weekly. After changing action references
+manually, run [`gh actions-lock`](https://docs.github.com/en/actions/how-tos/secure-your-work/lock-workflow-dependencies)
+and commit `.github/workflows/actions.lock` with the workflows.
 
 CI runs on branch pushes, pull requests and manual dispatch. It uses pinned
 GitHub action revisions, locked Pixi environments, read-only repository permission,
